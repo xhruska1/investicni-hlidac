@@ -7,9 +7,13 @@ Použití:
   python hlidac.py --date 2026-12-01   simuluje jiné datum (pro testy pravidel)
   python hlidac.py --daily-after 9     poběží jen jednou denně a až po 9:00 pražského času
                                        (pro GitHub Actions, kde cron běží v UTC)
+  python hlidac.py --web               po běhu vygeneruje i webový přehled do docs/
+  python hlidac.py --web-only          jen vygeneruje web (nic neposílá ani neukládá stav)
+  python hlidac.py --web-only --no-ai  totéž bez volání AI (použije poslední uložený komentář)
 """
 import argparse
 import base64
+import copy
 import datetime as dt
 import json
 import logging
@@ -31,6 +35,8 @@ if not CONFIG.exists():  # na GitHubu je jen ukázkový config, skutečný zůst
     CONFIG = BASE / "config.example.json"
 STATE = BASE / "state.json"
 LOG = BASE / "hlidac.log"
+WEB_DIR = BASE / "docs"      # GitHub Pages: web se servíruje ze složky docs/
+PLACEHOLDER_NTFY = "ZDE-TVOJE-TAJNE-TEMA"
 
 # měna instrumentu -> FX pár do CZK na Yahoo
 FX = {"EUR": "EURCZK=X", "USD": "USDCZK=X", "GBP": "GBPCZK=X", "GBp": "GBPCZK=X", "CZK": None}
@@ -241,11 +247,83 @@ def build_message(cfg, sig, data):
 def send_ntfy(cfg, title, body, tags="chart_with_upwards_trend"):
     enc_title = "=?UTF-8?B?" + base64.b64encode(title.encode("utf-8")).decode() + "?="
     url = os.environ.get("NTFY_URL") or cfg["ntfy_url"]  # tajné téma ntfy lze předat přes proměnnou prostředí
+    if PLACEHOLDER_NTFY in url:
+        log.warning("ntfy není nastavené (ukázkové téma) – notifikaci neposílám: %s", title)
+        return
     req = urllib.request.Request(url, data=body.encode("utf-8"), method="POST",
                                  headers={"Title": enc_title, "Tags": tags,
                                           "Content-Type": "text/plain; charset=utf-8"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         log.info("ntfy %s: %s", resp.status, title)
+
+
+# ---------- web ----------
+
+def history_points(s, today, days=365):
+    """Denní ceny v CZK za poslední rok jako [[datum, cena], ...]."""
+    s = s[s.index <= pd.Timestamp(today)]
+    s = s[s.index > s.index[-1] - pd.Timedelta(days=days)]
+    return [[d.date().isoformat(), round(float(v), 2)] for d, v in s.items()]
+
+
+def web_comment(cfg, data, names):
+    lines = "\n".join(describe(names[k], m) for k, m in data.items())
+    prompt = ("Jsi stručný komentátor pro soukromého investora (dlouhodobé pravidelné investování). "
+              "Napiš ČESKY 2-3 krátké věty (max 260 znaků) jako denní shrnutí trhu pro web. Vycházej "
+              "jen z dodaných čísel, nic si nevymýšlej, nedávej doporučení. Vrať jen text.\n\n" + lines)
+    return claude_comment(cfg, prompt)
+
+
+def write_web(cfg, data, series, signals, today, now, state, with_ai=True):
+    """Zapíše docs/data.js – data pro webový přehled (index.html si je načte).
+
+    AI shrnutí se generuje jen při denním běhu a ukládá do state.json;
+    hodinové obnovy webu (--no-ai) použijí poslední uložené.
+    """
+    names = {a["id"]: a["name"] for a in cfg["assets"]}
+    assets = []
+    for a in cfg["assets"]:
+        m = data.get(a["id"])
+        if not m:
+            continue
+        rules = [{"pct": r["pct_below_ath"], "amount_czk": r["amount_czk"],
+                  "price_czk": round(m["ath_czk"] * (1 - r["pct_below_ath"] / 100), 2),
+                  "hit": m["pct_below_ath"] >= r["pct_below_ath"]}
+                 for r in sorted(a["dip_rules"], key=lambda r: r["pct_below_ath"])]
+        assets.append({"id": a["id"], "name": a["name"], "ticker": a["ticker"],
+                       "monthly_base_czk": a.get("monthly_base_czk", 0),
+                       "metrics": m, "rules": rules,
+                       "history": history_points(series[a["id"]], today)})
+    sig_out = []
+    for sig in signals:
+        if sig["kind"] == "base":
+            sig_out.append({"kind": "base", "title": "Pravidelný měsíční nákup", "amount_czk": sig["amount"],
+                            "detail": ", ".join(f'{a["name"]} {fmt(x)} Kč' for a, x in sig["items"])})
+        else:
+            m = data[sig["asset"]["id"]]
+            sig_out.append({"kind": "dip", "title": f'Přikoupit {sig["asset"]["name"]}',
+                            "amount_czk": sig["amount"],
+                            "detail": f'{m["pct_below_ath"]:.1f} % pod maximem (pravidlo ≥{sig["rule"]["pct_below_ath"]} %)'.replace(".", ",")})
+    payload = {
+        "generated_at": now.isoformat(timespec="minutes"),
+        "as_of": today.isoformat(),
+        "limits": cfg["limits"],
+        "assets": assets,
+        "signals": sig_out,
+        "comment": None,
+    }
+    if with_ai:
+        text = web_comment(cfg, data, names)
+        if text:
+            state["web_comment"] = {"date": today.isoformat(), "text": text}
+    saved = state.get("web_comment")
+    if saved:
+        payload["comment"] = saved["text"]
+        payload["comment_date"] = saved["date"]
+    WEB_DIR.mkdir(exist_ok=True)
+    (WEB_DIR / "data.js").write_text("window.HLIDAC_DATA = " + json.dumps(payload, ensure_ascii=False) + ";\n",
+                                     encoding="utf-8")
+    log.info("Web přehled zapsán do %s", WEB_DIR / "data.js")
 
 
 # ---------- main ----------
@@ -256,6 +334,9 @@ def main():
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--date")
     ap.add_argument("--daily-after", type=int, metavar="HODINA")
+    ap.add_argument("--web", action="store_true", help="po běhu vygenerovat webový přehled do docs/")
+    ap.add_argument("--web-only", action="store_true", help="jen vygenerovat web, nic neposílat ani neukládat")
+    ap.add_argument("--no-ai", action="store_true", help="u webu nevolat AI, použít poslední uložený komentář")
     args = ap.parse_args()
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -268,7 +349,7 @@ def main():
     today = dt.date.fromisoformat(args.date) if args.date else now.date()
 
     state = load_state()
-    if args.daily_after is not None and not args.test:
+    if args.daily_after is not None and not args.test and not args.web_only:
         if now.hour < args.daily_after or state.get("last_run") == today.isoformat():
             log.info("Dnes už proběhlo nebo je před %d:00 – končím.", args.daily_after)
             return
@@ -276,10 +357,11 @@ def main():
             state["last_run"] = today.isoformat()
             save_state(state)
 
-    data, fx_cache = {}, {}
+    data, series, fx_cache = {}, {}, {}
     for a in cfg["assets"]:
         try:
             s, cur = czk_series(a["ticker"], fx_cache)
+            series[a["id"]] = s
             data[a["id"]] = metrics(s, today)
             log.info("%s", describe(f'{a["name"]} [{a["ticker"]}, {cur}]', data[a["id"]]))
         except Exception as e:
@@ -302,9 +384,20 @@ def main():
 
     month = today.strftime("%Y-%m")
     month_state = state.setdefault(month, {"proposed_czk": 0, "sent": []})
+
+    if args.web_only:
+        # na kopii stavu, aby se nic nezměnilo; jen ukáže, co by se dnes poslalo
+        signals = evaluate(cfg, data, copy.deepcopy(month_state), today)
+        write_web(cfg, data, series, signals, today, now, state, with_ai=not args.no_ai)
+        return
+
     signals = evaluate(cfg, data, month_state, today)
     if not signals:
         log.info("Nic se nesplnilo – nic neposílám.")
+        if args.web:
+            write_web(cfg, data, series, signals, today, now, state, with_ai=not args.no_ai)
+            if not args.dry_run:
+                save_state(state)
         return
 
     for sig in signals:
@@ -317,6 +410,11 @@ def main():
         if sig["kind"] == "dip" or sig.get("counts"):
             month_state["proposed_czk"] = month_state.get("proposed_czk", 0) + sig["amount"]
         save_state(state)
+
+    if args.web:
+        write_web(cfg, data, series, signals, today, now, state, with_ai=not args.no_ai)
+        if not args.dry_run:
+            save_state(state)
 
 
 if __name__ == "__main__":

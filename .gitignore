@@ -3,3 +3,4 @@ state.json
 hlidac.log
 __pycache__/
 .venv/
+docs/data.js

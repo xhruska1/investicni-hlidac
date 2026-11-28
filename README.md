@@ -6,6 +6,8 @@ Projekt jsem si udělal ve volném čase, protože jsem chtěl investovat pravid
 
 > Jen upozorňuje, nic nenakupuje. Nejde o investiční doporučení.
 
+**Živý přehled na webu: [xhruska1.github.io/investicni-hlidac](https://xhruska1.github.io/investicni-hlidac/)**
+
 ## Co umí
 
 - **Stahuje data** o cenách přes `yfinance` a přepočítává je do CZK podle aktuálních kurzů.
@@ -18,6 +20,7 @@ Projekt jsem si udělal ve volném čase, protože jsem chtěl investovat pravid
 - **AI komentář:** zavolá Claude Code (`claude -p`) a nechá napsat 2–3 věty jen z dodaných čísel.
 - **Notifikace** posílá na mobil přes [ntfy.sh](https://ntfy.sh).
 - **Běží sám každý den** přes **GitHub Actions** (cron), stav ukládá zpátky do repozitáře.
+- **Webový přehled** (GitHub Pages): ke každému aktivu cena v Kč, odstup od maxima, graf za 12 měsíců s hranicemi pravidel, dnešní signály a AI shrnutí dne. Ceny se obnovují každou hodinu, bitcoin v prohlížeči každou minutu (veřejné API CoinGecko, bez klíče).
 
 ## Ukázka notifikace (ilustrační čísla)
 
@@ -33,7 +36,7 @@ Bitcoin: 32 % pod ATH
 
 ## Technologie
 
-Python 3.12 · pandas · yfinance · GitHub Actions · Claude Code (CLI) · ntfy
+Python 3.12 · pandas · yfinance · GitHub Actions · GitHub Pages · Claude Code (CLI) · ntfy · HTML/JavaScript (SVG grafy)
 
 ## Spuštění
 
@@ -44,13 +47,14 @@ cp config.example.json config.json      # a uprav si aktiva, částky a ntfy té
 python hlidac.py --dry-run   # nic neposílá ani neukládá, jen vypíše výsledek
 python hlidac.py --test      # pošle testovací notifikaci
 python hlidac.py             # běžný běh
+python hlidac.py --web-only  # jen vygeneruje web do docs/ (otevři docs/index.html)
 ```
 
 Další přepínače: `--date 2026-12-01` simuluje jiné datum, `--daily-after 9` pustí běh jen jednou denně po 9:00 pražského času.
 
 ### GitHub Actions
 
-Workflow `.github/workflows/hlidac.yml` spouští hlídač každé ráno. V repozitáři je potřeba nastavit tyto *Secrets*:
+Workflow `.github/workflows/hlidac.yml` spouští hlídač každé ráno (s notifikací, AI komentářem a webem) a každou hodinu jen obnoví web. Web se nasazuje přes GitHub Pages (Settings → Pages → Source: *GitHub Actions*). V repozitáři je potřeba nastavit tyto *Secrets*:
 
 | Secret | K čemu |
 |---|---|
@@ -61,6 +65,7 @@ Workflow `.github/workflows/hlidac.yml` spouští hlídač každé ráno. V repo
 
 | Soubor | Účel |
 |---|---|
-| `hlidac.py` | celá logika: data → metriky → pravidla → zpráva → notifikace |
+| `hlidac.py` | celá logika: data → metriky → pravidla → zpráva → notifikace → web |
+| `docs/index.html` | webový přehled (data si bere z `docs/data.js`, který generuje hlídač) |
 | `config.example.json` | ukázková konfigurace (aktiva, pravidla, limity) |
 | `.github/workflows/hlidac.yml` | denní automatické spouštění |

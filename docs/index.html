@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investiční hlídač – denní přehled</title>
+<meta name="description" content="Automatický denní přehled vybraných ETF, zlata a bitcoinu. Data z Yahoo Finance, aktualizace přes GitHub Actions.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
+<style>
+  :root {
+    --bg:#f4f2ee; --card:#ffffff; --ink:#1f2a33; --ink2:#4c5660; --muted:#7a828a;
+    --line:#e3dfd7; --grid:#eeebe5; --accent:#2f5d50; --accent-soft:#e6efea;
+    --warn:#a8620c; --warn-soft:#fbefd9; --neg:#a23b3b; --pos:#2f6b4a;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  a { color:var(--accent); }
+  .wrap { max-width:1100px; margin:0 auto; padding:0 20px; }
+  header { padding:34px 0 18px; }
+  h1 { font-family:Georgia,"Times New Roman",serif; font-weight:normal; font-size:34px; margin:0 0 6px; }
+  .sub { color:var(--ink2); margin:0; }
+  .meta { color:var(--muted); font-size:13px; margin-top:8px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; }
+  .live { display:inline-flex; align-items:center; gap:6px; }
+  .live[hidden] { display:none; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#3f9b6f; box-shadow:0 0 0 0 rgba(63,155,111,.5); animation:pulse 2s infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(63,155,111,.5)} 70%{box-shadow:0 0 0 8px rgba(63,155,111,0)} 100%{box-shadow:0 0 0 0 rgba(63,155,111,0)} }
+  .top { display:grid; grid-template-columns:1.4fr 1fr; gap:16px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; }
+  .card h2 { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin:0 0 10px; font-weight:600; }
+  .ai p { margin:0; font-size:16px; color:var(--ink); }
+  .ai .note { font-size:12px; color:var(--muted); margin-top:10px; }
+  .sig { list-style:none; margin:0; padding:0; }
+  .sig li { padding:8px 0; border-top:1px solid var(--grid); display:flex; justify-content:space-between; gap:10px; }
+  .sig li:first-child { border-top:0; padding-top:0; }
+  .sig b { display:block; font-weight:600; }
+  .sig small { color:var(--muted); }
+  .sig .amt { white-space:nowrap; font-weight:600; }
+  .empty { color:var(--muted); }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:16px; }
+  .asset .head { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
+  .asset h3 { margin:0; font-size:17px; }
+  .ticker { color:var(--muted); font-size:12px; }
+  .price { font-size:28px; font-weight:700; margin:8px 0 2px; font-variant-numeric:tabular-nums; }
+  .price small { font-size:14px; color:var(--muted); font-weight:500; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 4px; }
+  .chip { font-size:12px; padding:3px 9px; border-radius:20px; background:var(--grid); color:var(--ink2); white-space:nowrap; }
+  .chip.hit { background:var(--warn-soft); color:var(--warn); font-weight:600; }
+  .chip.ok { background:var(--accent-soft); color:var(--accent); }
+  .stats { display:flex; gap:18px; flex-wrap:wrap; font-size:13px; color:var(--ink2); margin:6px 0 8px; font-variant-numeric:tabular-nums; }
+  .stats span b { color:var(--ink); font-weight:600; }
+  .neg { color:var(--neg) !important; } .pos { color:var(--pos) !important; }
+  .chart { position:relative; }
+  .chart svg { width:100%; height:auto; display:block; overflow:visible; }
+  .tip { position:absolute; pointer-events:none; background:var(--ink); color:#fff; font-size:12px; padding:6px 9px; border-radius:6px; white-space:nowrap; transform:translate(-50%,-115%); opacity:0; transition:opacity .1s; font-variant-numeric:tabular-nums; }
+  .legend { font-size:12px; color:var(--muted); display:flex; gap:14px; flex-wrap:wrap; margin-top:4px; }
+  .legend i { display:inline-block; width:18px; height:0; border-top:2px solid var(--accent); vertical-align:middle; margin-right:5px; }
+  .legend i.ath { border-top:2px dashed #9aa1a8; }
+  .legend i.rule { border-top:2px dotted var(--warn); }
+  footer { color:var(--muted); font-size:13px; padding:28px 0 40px; }
+  @media (max-width:820px) { .top, .grid { grid-template-columns:1fr; } h1 { font-size:28px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Investiční hlídač</h1>
+    <p class="sub">Automatický přehled vybraných ETF, zlata a bitcoinu: jak daleko jsou od historického maxima a jestli se splnilo některé z mých pravidel.</p>
+    <div class="meta">
+      <span id="updated">Načítám…</span>
+      <span class="live" id="livebadge" hidden><span class="dot"></span><span id="livetxt">bitcoin živě</span></span>
+      <a href="https://github.com/xhruska1/investicni-hlidac">Zdrojový kód na GitHubu</a>
+    </div>
+  </header>
+
+  <section class="top">
+    <div class="card ai">
+      <h2>Shrnutí dne · AI</h2>
+      <p id="comment" class="empty">AI shrnutí zatím není k dispozici.</p>
+      <div class="note" id="commentnote">Komentář píše AI jen z čísel na této stránce, nic si nedomýšlí.</div>
+    </div>
+    <div class="card">
+      <h2>Dnešní signály</h2>
+      <ul class="sig" id="signals"></ul>
+    </div>
+  </section>
+
+  <section class="grid" id="assets"></section>
+
+  <footer>
+    Data z Yahoo Finance, přepočtená do Kč podle aktuálních kurzů. Stránka se aktualizuje automaticky přes GitHub Actions
+    (denní běh s notifikací a AI komentářem, mezi tím každou hodinu nové ceny); cena bitcoinu se v prohlížeči obnovuje každou minutu
+    přes veřejné API CoinGecko. Jen informativní přehled k mému vlastnímu plánu, <b>nejde o investiční doporučení</b>.
+    · Aleš Hruška, <a href="https://xhruska1.github.io">xhruska1.github.io</a>
+  </footer>
+</div>
+
+<script src="data.js"></script>
+<script>
+const D = window.HLIDAC_DATA;
+const nf0 = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 0 });
+const kc = v => nf0.format(v) + " Kč";
+const pct = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toLocaleString("cs-CZ", { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + " %";
+const dCz = iso => { const [y, m, d] = iso.slice(0, 10).split("-"); return `${+d}. ${+m}. ${y}`; };
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+
+function header() {
+  const t = new Date(D.generated_at);
+  $("updated").textContent = "Aktualizováno " + dCz(D.generated_at) + " v " +
+    t.toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Prague" });
+  if (D.comment) {
+    $("comment").textContent = D.comment; $("comment").className = "";
+    if (D.comment_date) $("commentnote").textContent = "Napsala AI " + dCz(D.comment_date) + " jen z čísel na této stránce, nic si nedomýšlí.";
+  }
+  const ul = $("signals");
+  if (!D.signals.length) { ul.appendChild(el("li", "empty", "Dnes se nesplnilo žádné pravidlo.")); return; }
+  for (const s of D.signals) {
+    const li = el("li");
+    li.appendChild(el("div", "", `<b>${s.title}</b><small>${s.detail}</small>`));
+    li.appendChild(el("div", "amt", kc(s.amount_czk)));
+    ul.appendChild(li);
+  }
+}
+function $(id) { return document.getElementById(id); }
+
+function card(a) {
+  const m = a.metrics, c = el("article", "card asset");
+  c.id = "a-" + a.id;
+  const hitRule = [...a.rules].reverse().find(r => r.hit);
+  const next = a.rules.find(r => !r.hit);
+  c.innerHTML = `
+    <div class="head">
+      <div><h3>${a.name}</h3><div class="ticker">${a.ticker}</div></div>
+      <div class="chips">${hitRule
+        ? `<span class="chip hit">⚑ Pravidlo −${hitRule.pct} % splněno</span>`
+        : `<span class="chip ok">✓ Žádné pravidlo nesplněno</span>`}</div>
+    </div>
+    <div class="price"><span class="pv">${kc(m.price_czk)}</span> <small>k ${dCz(m.date)}</small></div>
+    <div class="chips"><span class="chip pb">${m.pct_below_ath.toLocaleString("cs-CZ", { maximumFractionDigits: 1 })} % pod maximem</span>
+      ${next ? `<span class="chip">další pravidlo −${next.pct} % při ${kc(next.price_czk)}</span>` : ""}</div>
+    <div class="stats">
+      <span>Za měsíc <b class="${m.chg_1m_pct < 0 ? "neg" : "pos"}">${m.chg_1m_pct == null ? "–" : pct(m.chg_1m_pct)}</b></span>
+      <span>52 týdnů <b>${kc(m.low_52w_czk)} – ${kc(m.high_52w_czk)}</b></span>
+      <span>Maximum <b>${kc(m.ath_czk)}</b> (${dCz(m.ath_date)})</span>
+    </div>
+    <div class="chart"></div>
+    <div class="legend"><span><i></i>cena za 12 měsíců</span><span><i class="ath"></i>historické maximum</span><span><i class="rule"></i>hranice pravidel</span></div>`;
+  $("assets").appendChild(c);
+  drawChart(c.querySelector(".chart"), a);
+}
+
+function drawChart(box, a) {
+  const W = 520, H = 210, L = 4, R = 92, T = 12, B = 24;
+  const pts = a.history.map(([d, v]) => ({ d, v }));
+  const vals = pts.map(p => p.v);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const span0 = hi - lo || hi * 0.1;
+  const refs = [{ v: a.metrics.ath_czk, kind: "ath", label: "maximum" },
+    ...a.rules.map(r => ({ v: r.price_czk, kind: "rule", label: `−${r.pct} % · ${nf0.format(r.amount_czk)} Kč` }))]
+    .filter(r => r.v >= lo - span0 * 0.6 && r.v <= hi + span0 * 0.6);   // vzdálené hranice nekreslit, zmáčkly by graf
+  for (const r of refs) { lo = Math.min(lo, r.v); hi = Math.max(hi, r.v); }
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const x = i => L + (W - L - R) * i / Math.max(1, pts.length - 1);
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `${a.name}: cena za posledních 12 měsíců v Kč`);
+  const add = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); svg.appendChild(e); return e; };
+
+  // mřížka + měsíce na ose x
+  for (let i = 0; i <= 3; i++) add("line", { x1: L, x2: W - R, y1: T + (H - T - B) * i / 3, y2: T + (H - T - B) * i / 3, stroke: "#eeebe5" });
+  let lastM = "";
+  pts.forEach((p, i) => {
+    const m = p.d.slice(0, 7);
+    if (m !== lastM && i > 0 && +p.d.slice(5, 7) % 3 === 1) {
+      const t = add("text", { x: x(i), y: H - 6, "font-size": 11, fill: "#7a828a", "text-anchor": "middle" });
+      t.textContent = +p.d.slice(5, 7) + "/" + p.d.slice(2, 4);
+    }
+    lastM = m;
+  });
+  // referenční čáry
+  for (const r of refs) {
+    add("line", { x1: L, x2: W - R, y1: y(r.v), y2: y(r.v), stroke: r.kind === "ath" ? "#9aa1a8" : "#a8620c",
+      "stroke-width": 1.5, "stroke-dasharray": r.kind === "ath" ? "6 4" : "2 4" });
+  }
+  // cena
+  const d = pts.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(p.v).toFixed(1)).join(" ");
+  add("path", { d, fill: "none", stroke: "#2f5d50", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  const last = pts[pts.length - 1];
+  add("circle", { cx: x(pts.length - 1), cy: y(last.v), r: 4, fill: "#2f5d50", stroke: "#fff", "stroke-width": 2 });
+  // popisky vpravo – rozestoupit, aby se nepřekrývaly
+  const labels = refs.map(r => ({ y: y(r.v), text: r.label, fill: r.kind === "ath" ? "#7a828a" : "#a8620c", w: 400 }))
+    .concat([{ y: y(last.v), text: nf0.format(last.v), fill: "#1f2a33", w: 600 }])
+    .sort((p, q) => p.y - q.y);
+  for (let i = 1; i < labels.length; i++) labels[i].y = Math.max(labels[i].y, labels[i - 1].y + 13);
+  for (const lb of labels) {
+    const t = add("text", { x: W - R + 6, y: lb.y + 4, "font-size": 11, "font-weight": lb.w, fill: lb.fill });
+    t.textContent = lb.text;
+  }
+  // hover: svislá čára + bod + bublina
+  const vline = add("line", { y1: T, y2: H - B, stroke: "#1f2a33", "stroke-width": 1, opacity: 0 });
+  const dot = add("circle", { r: 5, fill: "#2f5d50", stroke: "#fff", "stroke-width": 2, opacity: 0 });
+  const hit = add("rect", { x: L, y: 0, width: W - L - R, height: H, fill: "transparent" });
+  box.appendChild(svg);
+  const tip = el("div", "tip"); box.appendChild(tip);
+  const move = ev => {
+    const rect = svg.getBoundingClientRect();
+    const sx = (ev.clientX - rect.left) / rect.width * W;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((sx - L) / (W - L - R) * (pts.length - 1))));
+    const p = pts[i];
+    vline.setAttribute("x1", x(i)); vline.setAttribute("x2", x(i)); vline.setAttribute("opacity", .25);
+    dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(p.v)); dot.setAttribute("opacity", 1);
+    const below = (1 - p.v / a.metrics.ath_czk) * 100;
+    tip.innerHTML = `<b>${kc(p.v)}</b> · ${dCz(p.d)}<br>${below.toLocaleString("cs-CZ", { maximumFractionDigits: 1 })} % pod maximem`;
+    tip.style.left = (x(i) / W * rect.width) + "px"; tip.style.top = (y(p.v) / H * rect.height) + "px"; tip.style.opacity = 1;
+  };
+  hit.addEventListener("mousemove", move);
+  hit.addEventListener("mouseleave", () => { vline.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); tip.style.opacity = 0; });
+}
+
+// Bitcoin živě – veřejné API CoinGecko, bez klíče
+async function liveBtc() {
+  const a = D.assets.find(x => x.ticker === "BTC-USD");
+  if (!a) return;
+  try {
+    const r = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=czk");
+    const j = await r.json(); const v = j.bitcoin.czk;
+    const c = $("a-" + a.id);
+    c.querySelector(".pv").textContent = kc(v);
+    c.querySelector(".price small").textContent = "živě";
+    const below = Math.max(0, (1 - v / a.metrics.ath_czk) * 100);
+    c.querySelector(".pb").textContent = below.toLocaleString("cs-CZ", { maximumFractionDigits: 1 }) + " % pod maximem";
+    $("livebadge").hidden = false;
+    $("livetxt").textContent = "bitcoin živě · " + new Date().toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" });
+  } catch (e) { /* bez internetu nebo při limitu API zůstane poslední cena z Yahoo */ }
+}
+
+if (!D) {
+  document.querySelector("header .sub").textContent = "Data zatím nejsou vygenerovaná. Spusť python hlidac.py --web-only.";
+} else {
+  header();
+  D.assets.forEach(card);
+  liveBtc(); setInterval(liveBtc, 60000);
+}
+</script>
+</body>
+</html>

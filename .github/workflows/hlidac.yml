@@ -3,24 +3,35 @@ name: Hlidac investic
 on:
   schedule:
     # cron je v UTC; skript sám pustí jen první běh po 9:00 pražského času (léto i zima),
-    # poslední řádek je záloha, kdyby GitHub některý plánovaný běh vynechal
+    # poslední denní řádek je záloha, kdyby GitHub některý plánovaný běh vynechal
     - cron: "5 7 * * *"
     - cron: "5 8 * * *"
     - cron: "5 10 * * *"
+    # každou hodinu jen obnovit ceny na webu (bez notifikací a bez AI)
+    - cron: "35 * * * *"
+  push:
+    branches: [main]
+    paths: ["docs/index.html", "hlidac.py", ".github/workflows/hlidac.yml"]
   workflow_dispatch:
     inputs:
       mode:
         description: "Režim ručního spuštění"
         type: choice
-        options: [dry-run, test, normal]
-        default: dry-run
+        options: [web, dry-run, test, normal]
+        default: web
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: hlidac
   cancel-in-progress: false
+
+env:
+  # hodinová obnova webu nebo push = jen rychlé přegenerování stránky
+  WEB_ONLY: ${{ github.event_name == 'push' || github.event.schedule == '35 * * * *' }}
 
 jobs:
   run:
@@ -35,13 +46,14 @@ jobs:
           cache: pip
 
       - uses: actions/setup-node@v4
+        if: env.WEB_ONLY != 'true'
         with:
           node-version: "20"
 
       - name: Instalace
         run: |
           pip install -r requirements.txt
-          npm install -g @anthropic-ai/claude-code
+          if [ "$WEB_ONLY" != "true" ]; then npm install -g @anthropic-ai/claude-code; fi
 
       - name: Spuštění hlídače
         env:
@@ -49,17 +61,40 @@ jobs:
           NTFY_URL: ${{ secrets.NTFY_URL }}
           CLAUDE_CMD: claude
         run: |
-          case "${{ github.event.inputs.mode }}" in
-            dry-run) python hlidac.py --dry-run ;;
-            test)    python hlidac.py --test ;;
-            normal)  python hlidac.py ;;
-            *)       python hlidac.py --daily-after 9 ;;
-          esac
+          if [ "$WEB_ONLY" = "true" ]; then
+            python hlidac.py --web-only --no-ai
+          else
+            case "${{ github.event.inputs.mode }}" in
+              web)     python hlidac.py --web-only ;;
+              dry-run) python hlidac.py --dry-run --web ;;
+              test)    python hlidac.py --test ;;
+              normal)  python hlidac.py --web ;;
+              *)       python hlidac.py --daily-after 9 --web ;;
+            esac
+          fi
+
+      - name: Web (pokud ho běh nevygeneroval)
+        run: |
+          if [ ! -f docs/data.js ]; then python hlidac.py --web-only --no-ai; fi
 
       - name: Uložení stavu
         if: always()
         run: |
           git config user.name "hlidac-bot"
           git config user.email "hlidac-bot@users.noreply.github.com"
-          git add -f state.json
+          git add -f state.json 2>/dev/null || true
           git diff --cached --quiet || (git commit -m "Stav $(TZ=Europe/Prague date +%F)" && git push)
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  web:
+    needs: run
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
